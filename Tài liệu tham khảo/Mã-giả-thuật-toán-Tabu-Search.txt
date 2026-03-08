@@ -1,0 +1,47 @@
+Mã giả Tabu Search:
+```
+sBest ← s0  // Giải pháp ban đầu
+sCurr ← s0
+tabuList ← []  // Danh sách tabu (FIFO, kích thước maxTabuSize)
+tabuList.push(s0)
+
+while (not stoppingCondition())  // Ví dụ: số vòng lặp tối đa hoặc thời gian
+    sNeighborhood ← getNeighbors(sCurr)  // Tạo lân cận (neighborhood)
+    bestCandidate ← null
+    bestCandidateFitness ← -∞
+
+    for each sCandidate in sNeighborhood
+        if (not tabuList.contains(sCandidate) or fitness(sCandidate) > fitness(sBest))
+            and fitness(sCandidate) > bestCandidateFitness
+            bestCandidate ← sCandidate
+            bestCandidateFitness ← fitness(sCandidate)
+        end if
+    end for
+
+    if (bestCandidate == null)
+        break  // Không có ứng cử viên khả dụng
+    end if
+
+    sCurr ← bestCandidate
+
+    if (fitness(sCurr) > fitness(sBest))
+        sBest ← sCurr
+    end if
+
+    tabuList.push(sCurr)
+    if (tabuList.size > maxTabuSize)
+        tabuList.removeFirst()  // Xóa phần tử cũ nhất (tabu tenure)
+    end if
+end while
+
+return sBest
+```
+## Các thành phần chính
+
+- **Khởi tạo**: Chọn giải pháp ban đầu s_0  (ngẫu nhiên hoặc heuristic). [mathworks](https://www.mathworks.com/help/matlab/math/solve-qubo-tabu-search.html)
+- **Neighborhood**: Tạo các nghiệm lân cận bằng cách thay đổi nhỏ (ví dụ: swap trong TSP). [dev.heuristiclab](https://dev.heuristiclab.com/trac.fcgi/wiki/Documentation/Reference/Robust%20Taboo%20Search)
+- **Tabu List**: Lưu thuộc tính hoặc nghiệm gần đây (thường kích thước 7 đến n/10, với n là kích thước vấn đề); tenure động để cân bằng intensification/diversification. [mathworks](https://www.mathworks.com/help/matlab/math/solve-qubo-tabu-search.html)
+- **Aspiration**: Ghi đè tabu nếu nghiệm tốt hơn best toàn cục. [en.wikipedia](https://en.wikipedia.org/wiki/Tabu_search)
+- **Stopping**: Số iter max, thời gian, hoặc không cải thiện. [sciencedirect](https://www.sciencedirect.com/topics/computer-science/tabu-search)
+
+Phiên bản này có thể mở rộng với memory trung/dài hạn cho vấn đề phức tạp hơn. [mathworks](https://www.mathworks.com/help/matlab/math/solve-qubo-tabu-search.html)
