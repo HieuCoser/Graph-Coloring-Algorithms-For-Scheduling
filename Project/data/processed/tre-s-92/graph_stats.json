@@ -1,0 +1,10 @@
+{
+  "num_vertices": 261,
+  "num_edges": 6131,
+  "density": 0.1806955496610669,
+  "avg_degree": 46.980842911877396,
+  "max_degree": 145,
+  "min_degree": 0,
+  "median_degree": 45.0,
+  "total_students": 4360
+}

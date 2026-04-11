@@ -7,7 +7,8 @@ from .branch_and_bound import compute_proximity_cost
 
 def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
                             num_timeslots=None, max_iter=5000, tabu_tenure=None,
-                            patience=300, seed=None, verbose=True):
+                            patience=300, seed=None, verbose=True,
+                            time_limit=None):
     """
     Lập lịch thi bằng Tabu Search, tối thiểu proximity cost.
     
@@ -24,6 +25,7 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
         tabu_tenure: int
         seed: int
         verbose: bool
+        time_limit: float - giới hạn thời gian chạy (giây), None = không giới hạn
         
     Returns:
         dict: {
@@ -41,16 +43,36 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
     start_time = time.time()
     n = G.number_of_nodes()
     nodes = list(G.nodes())
-    adj = {v: list(G.neighbors(v)) for v in nodes}
     
     if verbose:
         print("=" * 50)
         print("TABU SEARCH - LẬP LỊCH THI")
         print("=" * 50)
+        
+    # === Ánh xạ node labels → indices liên tục 0..n-1 ===
+    # Sử dụng kỹ thuật mảng O(1) từ bài toán graph_coloring
+    node_to_idx = {v: i for i, v in enumerate(nodes)}
+    idx_to_node = nodes
+    
+    adj_idx = [[] for _ in range(n)]
+    conflict_weights = [[] for _ in range(n)]
+    
+    for u, v in G.edges():
+        ui, vi = node_to_idx[u], node_to_idx[v]
+        adj_idx[ui].append(vi)
+        adj_idx[vi].append(ui)
+        
+        if u < len(conflict_matrix) and v < len(conflict_matrix):
+            cij = conflict_matrix[u][v]
+        else:
+            cij = 0
+            
+        conflict_weights[ui].append(cij)
+        conflict_weights[vi].append(cij)
     
     # Bước 1: Khởi tạo lịch khả thi bằng DSATUR
     dsatur_result = dsatur_coloring(G, verbose=False)
-    schedule = dsatur_result['coloring'].copy()
+    schedule_dict = dsatur_result['coloring']
     
     if num_timeslots is None:
         num_timeslots = dsatur_result['num_colors']
@@ -58,43 +80,56 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
     if verbose:
         print(f"[Tabu Scheduling] Khởi tạo DSATUR: {num_timeslots} slots")
     
-    # Tính proximity cost ban đầu
+    # Chuyển đổi schedule sang mảng 0..n-1 
+    schedule_arr = [0] * n
+    for node, slot in schedule_dict.items():
+        schedule_arr[node_to_idx[node]] = slot
+        
+    # Tính proximity cost ban đầu (dùng schedule dạng dict gốc)
     current_cost = compute_proximity_cost(
-        schedule, conflict_matrix, exam_list, total_students
+        schedule_dict, conflict_matrix, exam_list, total_students
     )
     best_cost = current_cost
-    best_schedule = schedule.copy()
+    best_schedule_arr = schedule_arr[:]
     initial_cost = current_cost
     
     if verbose:
         print(f"[Tabu Scheduling] Proximity cost ban đầu: {current_cost:.4f}")
     
-    # Tabu list: {(exam, old_slot): expiration_iter}
-    tabu_list = {}
+    # Tabu matrix: tabu_matrix[v_idx][slot] = vòng lặp hết hạn
+    tabu_matrix = [[0] * (num_timeslots + 1) for _ in range(n)]
     history = [current_cost]
     no_improve = 0
+    nodes_idx = list(range(n))
     
     # Bước 2: Tabu Search
     for iteration in range(max_iter):
+        # Kiểm tra giới hạn thời gian
+        if time_limit is not None:
+            elapsed_so_far = time.time() - start_time
+            if elapsed_so_far >= time_limit:
+                if verbose:
+                    print(f"  [Time limit] Dừng tại iter {iteration} do hết thời gian ({elapsed_so_far:.2f}s >= {time_limit:.2f}s)")
+                break
+        
         best_move = None
         best_delta = float('inf')
         
-        # Shuffle các đỉnh để tránh kẹt ở local optima do thứ tự duyệt cố định
-        shuffled_nodes = list(nodes)
-        random.shuffle(shuffled_nodes)
+        # Shuffle các đỉnh (chỉ sử dụng mảng chỉ số)
+        random.shuffle(nodes_idx)
         
         # Duyệt các đỉnh, thử đổi timeslot
-        for v in shuffled_nodes:
-            current_slot = schedule[v]
+        for v_idx in nodes_idx:
+            current_slot = schedule_arr[v_idx]
             
             for new_slot in range(1, num_timeslots + 1):
                 if new_slot == current_slot:
                     continue
                 
-                # Kiểm tra ràng buộc cứng: không xung đột
+                # Kiểm tra ràng buộc cứng: không xung đột (sử dụng list hàng xóm đã map)
                 conflict_found = False
-                for u in adj[v]:
-                    if schedule[u] == new_slot:
+                for u_idx in adj_idx[v_idx]:
+                    if schedule_arr[u_idx] == new_slot:
                         conflict_found = True
                         break
                 
@@ -103,13 +138,12 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
                 
                 # Tính delta proximity cost
                 delta = _compute_delta_proximity(
-                    v, current_slot, new_slot, schedule, 
-                    conflict_matrix, adj, total_students
+                    v_idx, current_slot, new_slot, schedule_arr, 
+                    adj_idx, conflict_weights, total_students
                 )
                 
-                # Kiểm tra tabu
-                is_tabu = ((v, new_slot) in tabu_list and 
-                          tabu_list[(v, new_slot)] > iteration)
+                # Kiểm tra tabu O(1)
+                is_tabu = tabu_matrix[v_idx][new_slot] > iteration
                 
                 # Aspiration: phá tabu nếu tốt hơn best
                 aspiration = (current_cost + delta) < best_cost
@@ -117,7 +151,7 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
                 if (not is_tabu) or aspiration:
                     if delta < best_delta:
                         best_delta = delta
-                        best_move = (v, current_slot, new_slot)
+                        best_move = (v_idx, current_slot, new_slot)
         
         if best_move is None:
             if verbose and iteration % 500 == 0:
@@ -125,21 +159,21 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
             break
         
         # Apply move
-        v, old_slot, new_slot = best_move
-        schedule[v] = new_slot
+        v_idx, old_slot, new_slot = best_move
+        schedule_arr[v_idx] = new_slot
         current_cost += best_delta
         
-        # Cập nhật tabu list (Dynamic Tabu Tenure)
+        # Cập nhật tabu matrix (Dynamic Tabu Tenure)
         if tabu_tenure is None:
             current_tenure = random.randint(10, max(20, int(0.1 * n)))
         else:
             current_tenure = tabu_tenure
-        tabu_list[(v, old_slot)] = iteration + current_tenure
+        tabu_matrix[v_idx][old_slot] = iteration + current_tenure
         
         # Cập nhật best
         if current_cost < best_cost - 1e-6:  # Sai số tính toán dấu phẩy động
             best_cost = current_cost
-            best_schedule = schedule.copy()
+            best_schedule_arr = schedule_arr[:]
             no_improve = 0
         else:
             no_improve += 1
@@ -165,6 +199,9 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
         print(f"  Cải thiện: {improvement:.2f}% so với DSATUR")
         print(f"  Thời gian: {elapsed:.2f}s")
     
+    # Phục hồi schedule dạng dict bằng danh sách nodes ban đầu
+    best_schedule = {idx_to_node[i]: best_schedule_arr[i] for i in range(n)}
+    
     return {
         'schedule': best_schedule,
         'num_timeslots': num_timeslots,
@@ -175,31 +212,32 @@ def tabu_search_scheduling(G, conflict_matrix, exam_list, total_students,
     }
 
 
-def _compute_delta_proximity(v, old_slot, new_slot, schedule, 
-                              conflict_matrix, adj, total_students):
+def _compute_delta_proximity(v_idx, old_slot, new_slot, schedule_arr, 
+                              adj_idx, conflict_weights, total_students):
     """
-    Tính sự thay đổi proximity cost khi đổi đỉnh v từ old_slot → new_slot.
-    
-    Chỉ cần xét các hàng xóm có xung đột với v.
+    Tính sự thay đổi proximity cost tiếp cận mảng hóa trong O(1).
+    Chỉ duyệt qua các láng giềng kề cạnh thông qua list map và trọng số xung đột.
     """
     delta = 0.0
     
-    for u in adj[v]:
-        cij = conflict_matrix[v][u] if v < len(conflict_matrix) and u < len(conflict_matrix) else 0
+    # Bỏ qua enumerate, chạy i từ 0..len để lấy láng giềng và trọng số
+    for i in range(len(adj_idx[v_idx])):
+        u_idx = adj_idx[v_idx][i]
+        cij = conflict_weights[v_idx][i]
         if cij == 0:
             continue
         
-        su = schedule[u]
+        su = schedule_arr[u_idx]
         
         # Xóa penalty cũ (v ở old_slot)
         old_gap = abs(old_slot - su)
-        if 1 <= old_gap <= 5:
-            delta -= cij * (2 ** (5 - old_gap))
+        if old_gap <= 5: # Chỉ <= 5 và >= 1. Chắc chắn old_gap >= 1
+            delta -= cij * (1 << (5 - old_gap)) # Shift bit tương đương 2 ** (5 - gap)
         
         # Thêm penalty mới (v ở new_slot)
         new_gap = abs(new_slot - su)
-        if 1 <= new_gap <= 5:
-            delta += cij * (2 ** (5 - new_gap))
+        if new_gap <= 5:
+            delta += cij * (1 << (5 - new_gap))
     
     if total_students > 0:
         delta /= total_students

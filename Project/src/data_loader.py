@@ -243,12 +243,99 @@ def load_dimacs_graph(filepath):
     return G, stats
 
 
+def load_binary_dimacs_graph(filepath):
+    """
+    Đọc file đồ thị định dạng DIMACS nhị phân (.col.b).
+    
+    Định dạng binary DIMACS:
+        - Dòng đầu tiên (ASCII): số byte của phần preamble
+        - Preamble (ASCII): chứa comment 'c' và header 'p edge N M'
+        - Dữ liệu nhị phân: ma trận kề tam giác dưới, packed theo byte
+          + Mỗi đỉnh i (0-indexed) lưu i bits kết nối tới đỉnh 0..i-1
+          + Bits packed vào bytes, MSB first
+    
+    Args:
+        filepath: Đường dẫn đến file .col.b
+        
+    Returns:
+        tuple: (G: nx.Graph, stats: dict)
+            - G: Đồ thị NetworkX (đỉnh 0-indexed)
+            - stats: Thống kê cơ bản của đồ thị
+    """
+    import math
+    
+    with open(filepath, 'rb') as f:
+        content = f.read()
+    
+    # Dòng đầu tiên (ASCII, kết thúc bằng newline): số byte preamble
+    first_newline = content.index(b'\n')
+    preamble_length = int(content[:first_newline])
+    
+    # Đọc preamble text
+    preamble_start = first_newline + 1
+    preamble_bytes = content[preamble_start:preamble_start + preamble_length]
+    preamble_text = preamble_bytes.decode('ascii', errors='ignore')
+    
+    # Parse số đỉnh N và số cạnh M từ preamble
+    num_vertices = 0
+    num_edges_expected = 0
+    for line in preamble_text.split('\n'):
+        line = line.strip()
+        if line.startswith('p'):
+            parts = line.split()
+            num_vertices = int(parts[2])
+            num_edges_expected = int(parts[3])
+            break
+    
+    # Dữ liệu nhị phân bắt đầu sau preamble
+    binary_start = preamble_start + preamble_length
+    binary_data = content[binary_start:]
+    
+    # Xây dựng đồ thị từ ma trận kề tam giác dưới
+    G = nx.Graph()
+    for i in range(num_vertices):
+        G.add_node(i)
+    
+    offset = 0
+    for i in range(1, num_vertices):
+        # Đỉnh i có i bits kết nối tới đỉnh 0..i-1
+        num_bytes = math.ceil(i / 8)
+        row_bytes = binary_data[offset:offset + num_bytes]
+        
+        for j in range(i):
+            byte_idx = j // 8
+            bit_idx = 7 - (j % 8)  # MSB first
+            if byte_idx < len(row_bytes) and row_bytes[byte_idx] & (1 << bit_idx):
+                G.add_edge(i, j)
+        
+        offset += num_bytes
+    
+    stats = get_graph_stats(G)
+    return G, stats
+
+
+def load_any_dimacs_graph(filepath):
+    """
+    Hàm tiện ích: tự động phát hiện định dạng file (.col hoặc .col.b) và load.
+    
+    Args:
+        filepath: Đường dẫn file .col hoặc .col.b
+        
+    Returns:
+        tuple: (G: nx.Graph, stats: dict)
+    """
+    if str(filepath).endswith('.col.b') or str(filepath).endswith('.b'):
+        return load_binary_dimacs_graph(filepath)
+    else:
+        return load_dimacs_graph(filepath)
+
+
 def load_col_dataset(filepath):
     """
     Hàm tiện ích: load dataset từ file DIMACS .col cho bài toán tô màu thuần túy.
     
     Args:
-        filepath: Đường dẫn file .col
+        filepath: Đường dẫn file .col hoặc .col.b
         
     Returns:
         dict: {
@@ -256,7 +343,7 @@ def load_col_dataset(filepath):
             'stats': dict
         }
     """
-    G, stats = load_dimacs_graph(filepath)
+    G, stats = load_any_dimacs_graph(filepath)
     return {
         'graph': G,
         'stats': stats
